@@ -1,33 +1,42 @@
-# Capstone-II-Mass-Adjustable-RC-Car-Project
+<h1 align="center">Capstone-II-Mass-Adjustable-RC-Car-Project</h1>
+
+<p align="center">
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3-3776AB" alt="Python 3" /></a>
+  <a href="https://www.raspberrypi.com/software/"><img src="https://img.shields.io/badge/Raspberry%20Pi%20OS-4B-C51A4A" alt="Raspberry Pi OS" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" /></a>
+</p>
 
 This repository contains the control, sensor, logging, and analysis code for the Northeastern University Mass Adjustable RC Car Capstone II project, advised by Professor Carlos Hidrovo.
 
-Full technical document: https://docs.google.com/document/d/14RuH56wbCEfM_qvJvr-gffSnfkfuiTqH0ljx36ycuP4/edit?usp=sharing
+**Key Dependencies:** [NumPy](https://numpy.org/), [pandas](https://pandas.pydata.org/), [Matplotlib](https://matplotlib.org/), [pySerial](https://pyserial.readthedocs.io/), [Adafruit CircuitPython BNO055](https://github.com/adafruit/Adafruit_CircuitPython_BNO055), [gpsd](https://gpsd.gitlab.io/gpsd/)
 
+**Documentation:** [Full technical document](https://docs.google.com/document/d/14RuH56wbCEfM_qvJvr-gffSnfkfuiTqH0ljx36ycuP4/edit?usp=sharing) (also [`Technical Document.md`](Technical%20Document.md) / [`Technical Document.pdf`](Technical%20Document.pdf)), [`EKF_Explanation.md`](EKF_Explanation.md), [`config/README.md`](config/README.md)
 
 This README is the short, practical setup guide for working in this repository, primarily given a Raspberry Pi that has already been set up. The technical document still is the main entry point to this code, and includes detailed explanation on how to recreate this project from scratch. Implementation using those steps was last tested 4/2026.
 
-The EKF implementation was based on [this](https://github.com/Janudis/Extended-Kalman-Filter-GPS_IMU) repo. Note that this EKF implementation may not be super accurate, given the low accuracy of the GPS hat used. While originally an attempt was made to define a motion model of a race car, this was scrapped given advice from our sponsor and Capstone advisor Professor Carlos Hidrovo, in favor of a pure drone based motion model. These changes have not yet been fully implemented. Odometry only mode currently is preferred and tested.
+## Table of Contents
 
-## Repository Contents
+- [Installation](#installation)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Dependencies](#dependencies)
+- [File Structure](#file-structure)
+- [Key Files](#key-files)
+- [References](#references)
+- [Authors and Contributors](#authors-and-contributors)
+- [License](#license)
+- [Notes](#notes)
 
-- `Controller.py` is the main runtime loop. It calibrates the IMU on startup, reads steering data from the Arduino Nano, updates odometry, optionally runs the Extended Kalman Filter, and logs a CSV to `data/`. The navigation pipeline is selected at launch with `--mode`.
-- `IMU.py` and `Odometry.py` handle the BNO055 IMU and derived motion estimates.
-- `ExtendedKalmanFilter.py` and `DynamicsModel.py` implement the EKF sensor fusion pipeline, loaded automatically when `--mode` is `ekf_imu_only` or `ekf_gps_imu`.
-- `RCReceiverNano.py` reads `$STEER,...` messages from the Arduino Nano over serial, usually `/dev/ttyUSB0`.
-- `GPS_System.py` wraps `gpsd` and exposes the latest GPS fix for the controller.
-- `Plotting.py` plots every numeric column in a CSV log.
-- `Animate.py` animates recorded telemetry as a 3D trajectory.
-- `Arduino Sketches/` contains the Nano firmware used for RC receiver testing and passthrough.
+## Installation
 
-## Wiring
+### Wiring
 
-### Circuit Diagram
+#### Circuit Diagram
 
 ![RC car circuit diagram](circuit_image.png)
 > Note: The connection between the Raspberry Pi 4B and the Arduino Nano is via the USB port
 
-### Pinout Summary
+#### Pinout Summary
 
 Rasperry Pi 4B:
 
@@ -45,11 +54,9 @@ Arduino Nano:
 | RC Receiver | D3 | Steering determined by measuring pulse-width of PWM signal sent to steering servo in parallel|
 
 
-> Note: The active runtime path in this repository primarily depends on I²C (`BNO055`) and serial (`Arduino Nano`, optional `GPS`). Additional GPIO peripherals from legacy code which were used for reference are not part of the default controller loop. 
+> Note: The active runtime path in this repository primarily depends on I²C (`BNO055`) and serial (`Arduino Nano`, optional `GPS`). Additional GPIO peripherals from legacy code which were used for reference are not part of the default controller loop.
 
-## Quick Start
-
-### Windows / laptop workflow
+#### Windows / laptop workflow
 
 Use this path for editing the code, plotting logged data, and lightweight development. Hardware-facing scripts still need a Raspberry Pi with the attached sensors. Please see the technical document for a more in depth explanation.
 
@@ -69,7 +76,7 @@ Use this path for editing the code, plotting logged data, and lightweight develo
    python Animate.py data.csv
    ```
 
-### Raspberry Pi / robot workflow
+#### Raspberry Pi / robot workflow
 
 Use this path for IMU, serial receiver, GPS, camera, and GPIO development.
 
@@ -152,9 +159,9 @@ Use this path for IMU, serial receiver, GPS, camera, and GPIO development.
    sudo ppstest /dev/pps0
    ```
 
-## Running The Code
+## Usage
 
-### Data Flow
+#### Data Flow
 
 ``` mermaid
 %%{init: {'flowchart': {'curve': 'step'}}}%%
@@ -178,7 +185,7 @@ flowchart LR
     GPSPY -->|"latlon & last fix data"| CTRL
 
 ```
-### Controller.py — main telemetry loop
+#### Controller.py — main telemetry loop
 
 Run on the Pi after the IMU, Arduino Nano, and optional GPS hardware are connected:
 
@@ -231,7 +238,7 @@ python Controller.py outdoor_01 --mode ekf_gps_imu --low-pass-cutoff 1.5 --orien
 python Controller.py raw_test --no-low-pass --filter-gyro --gyro-window 5
 ```
 
-### Plotting.py — plot a logged CSV
+#### Plotting.py — plot a logged CSV
 
 ```bash
 python Plotting.py [CSV_FILE] [--no-show]
@@ -250,7 +257,7 @@ python Plotting.py data/session_01.csv --no-show  # headless
 
 The script accepts either `time` or `runtime` as the time axis column.
 
-### Animate.py — 3D trajectory animation
+#### Animate.py — 3D trajectory animation
 
 ```bash
 python Animate.py [CSV_FILE] [OPTIONS]
@@ -273,7 +280,7 @@ python Animate.py session_01.csv --step 2             # faster playback
 python Animate.py session_01.csv --save output.gif    # save as GIF
 ```
 
-### RCReceiverNano.py — read steering data from Arduino Nano
+#### RCReceiverNano.py — read steering data from Arduino Nano
 
 ```bash
 python RCReceiverNano.py [WARMUP_SECONDS] [FLUSH_BUFFER]
@@ -289,7 +296,7 @@ python RCReceiverNano.py          # read immediately
 python RCReceiverNano.py 3 True   # wait 3 s, flush buffer, then read
 ```
 
-### Hardware bring-up (no arguments)
+#### Hardware bring-up (no arguments)
 
 Run directly on the Pi while bringing hardware online:
 
@@ -300,7 +307,7 @@ python GPS_System.py # connect to gpsd and read GPS fixes
 ```
 > Note: See bottom of python scripts for using system arguments.
 
-### IMU calibration
+#### IMU calibration
 
 The IMU code performs an interactive BNO055 calibration sequence. 
 
@@ -312,11 +319,11 @@ Instructions will be prompted for calibrating the IMU.
 
 If the IMU reports poor calibration, the orientation and derived odometry values will not be reliable. If the `sys` calibration status is 0, this means that the IMU has not yet found the north pole, and the orientation values should thus be discarded. When testing, we found that there was a constant acceleration bias after the BNO055's propreitary calibration steps, even when the IMU reported having been fully calibrated. The additional, and optional post calibration step was implemented to correct this. However, given that IMU bias is neither linear or time invariant and has a moving bias which is actually dependent on temperature as well, this calibration is only temporary.
 
-### RC receiver voltage safety
+#### RC receiver voltage safety
 
 Before wiring the RC receiver PWM output into the Pi, verify the signal is around `3.3V` max. If the receiver outputs around `6V`, use a voltage divider or level shifting before connecting it to the Raspberry Pi GPIO input. (i.e. `R1 = 2.7 kOhm` and `R2 = 3.3 kOhm` is one example divider for this 6V to 3.3V use case)
 
-### Serial device name
+#### Serial device name
 
 The Arduino Nano usually appears as:
 
@@ -326,3 +333,78 @@ ls /dev/ttyUSB*
 
 In the current code, `RCReceiverNano.py` defaults to `/dev/ttyUSB0`.
 
+## Configuration
+
+- [`config/`](config/): YAML configuration split by concern (`frames`, `vehicle`, `sensors`, `controller`, `dynamics`, `ekf`, `animation`); see [`config/README.md`](config/README.md).
+
+## Dependencies
+
+Python packages from [`requirements.txt`](requirements.txt):
+
+- `numpy`, `pandas`, `matplotlib`, `imageio`, `utm`, `pyserial`, `psutil`, `pynmea2`, `PyYAML`
+- Linux / Raspberry Pi only: `gpiozero`, `adafruit-blinka`, `adafruit-circuitpython-bno055`
+- `GPS_System.py` needs the `gps` Python module from gpsd, installed from the OS package manager (for example `sudo apt install gpsd gpsd-clients python3-gps`).
+
+## File Structure
+
+```text
+Capstone-II-Mass-Adjustable-RC-Car-Project/
+├── Arduino Sketches/
+│   ├── RCReaderPassthrough.ino
+│   └── RCReaderTest.ino
+├── config/
+│   ├── README.md
+│   └── *.yaml
+├── data/
+│   └── *.csv
+├── Not Implemented/
+├── Old/
+├── Animate.py
+├── Controller.py
+├── DynamicsModel.py
+├── ExtendedKalmanFilter.py
+├── GPS_System.py
+├── IMU.py
+├── Odometry.py
+├── Plotting.py
+├── RCReceiverNano.py
+├── *Filter.py, *_Util.py, and other support modules
+├── CITATION.cff
+├── EKF_Explanation.md
+├── Technical Document.md / .pdf
+├── Final Internal Design Review.docx.pdf
+├── circuit_image.png
+├── reference.md
+├── requirements.txt
+├── LICENSE
+└── README.md
+```
+
+## Key Files
+
+- `Controller.py` is the main runtime loop. It calibrates the IMU on startup, reads steering data from the Arduino Nano, updates odometry, optionally runs the Extended Kalman Filter, and logs a CSV to `data/`. The navigation pipeline is selected at launch with `--mode`.
+- `IMU.py` and `Odometry.py` handle the BNO055 IMU and derived motion estimates.
+- `ExtendedKalmanFilter.py` and `DynamicsModel.py` implement the EKF sensor fusion pipeline, loaded automatically when `--mode` is `ekf_imu_only` or `ekf_gps_imu`.
+- `RCReceiverNano.py` reads `$STEER,...` messages from the Arduino Nano over serial, usually `/dev/ttyUSB0`.
+- `GPS_System.py` wraps `gpsd` and exposes the latest GPS fix for the controller.
+- `Plotting.py` plots every numeric column in a CSV log.
+- `Animate.py` animates recorded telemetry as a 3D trajectory.
+- `Arduino Sketches/` contains the Nano firmware used for RC receiver testing and passthrough.
+
+## References
+
+- The EKF implementation was based on [this](https://github.com/Janudis/Extended-Kalman-Filter-GPS_IMU) repo.
+- Further filtering and modeling references are listed in [`reference.md`](reference.md).
+
+## Authors and Contributors
+
+- Aidan Carrier (see [`CITATION.cff`](CITATION.cff))
+- Advisor and sponsor: Professor Carlos Hidrovo
+
+## License
+
+Released under the MIT License. See [`LICENSE`](LICENSE).
+
+## Notes
+
+- Note that this EKF implementation may not be super accurate, given the low accuracy of the GPS hat used. While originally an attempt was made to define a motion model of a race car, this was scrapped given advice from our sponsor and Capstone advisor Professor Carlos Hidrovo, in favor of a pure drone based motion model. These changes have not yet been fully implemented. Odometry only mode currently is preferred and tested.
