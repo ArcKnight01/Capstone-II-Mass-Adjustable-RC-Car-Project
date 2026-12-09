@@ -402,7 +402,3 @@ Capstone-II-Mass-Adjustable-RC-Car-Project/
 ## License
 
 Released under the MIT License. See [`LICENSE`](LICENSE).
-
-## Notes
-
-- The README from before the coding-standards reformat is kept as [`README_OLD.md`](README_OLD.md).
