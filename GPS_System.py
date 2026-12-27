@@ -285,34 +285,20 @@ class GPS_System:
             self.__last_fix.timestamp_datetime = parse_gpsd_time(timestamp)
             self.__last_fix.mode = mode
             self.__last_fix.mode_name = fix_mode_label(mode)
-            if latitude is not None:
-                self.__last_fix.latitude = latitude
-            if longitude is not None:
-                self.__last_fix.longitude = longitude
-            if altitude_hae_m is not None:
-                self.__last_fix.altitude_hae_m = altitude_hae_m
-            if altitude_msl_m is not None:
-                self.__last_fix.altitude_msl_m = altitude_msl_m
-            if speed_m_s is not None:
-                self.__last_fix.speed_m_s = speed_m_s
-            if track_deg is not None:
-                self.__last_fix.track_deg = track_deg
-            if climb_m_s is not None:
-                self.__last_fix.climb_m_s = climb_m_s
-            if eph_m is not None:
-                self.__last_fix.eph_m = eph_m
-            if epv_m is not None:
-                self.__last_fix.epv_m = epv_m
-            if epx_m is not None:
-                self.__last_fix.epx_m = epx_m
-            if epy_m is not None:
-                self.__last_fix.epy_m = epy_m
-            if eps_m_s is not None:
-                self.__last_fix.eps_m_s = eps_m_s
-            if device is not None:
-                self.__last_fix.device = device
-            if status is not None:
-                self.__last_fix.status = status
+            self.__last_fix.latitude = latitude
+            self.__last_fix.longitude = longitude
+            self.__last_fix.altitude_hae_m = altitude_hae_m
+            self.__last_fix.altitude_msl_m = altitude_msl_m
+            self.__last_fix.speed_m_s = speed_m_s
+            self.__last_fix.track_deg = track_deg
+            self.__last_fix.climb_m_s = climb_m_s
+            self.__last_fix.eph_m = eph_m
+            self.__last_fix.epv_m = epv_m
+            self.__last_fix.epx_m = epx_m
+            self.__last_fix.epy_m = epy_m
+            self.__last_fix.eps_m_s = eps_m_s
+            self.__last_fix.device = device
+            self.__last_fix.status = status
 
         if self.__verbose:
             fix = self.get_fix()

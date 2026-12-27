@@ -320,6 +320,8 @@ python Controller.py [FILENAME] [--verbose | --no-verbose] [--mode MODE] [OPTION
 | `ekf_imu_only` | EKF with IMU only — no GPS. Indoor-safe; initialises immediately from BNO055 orientation. |
 | `ekf_gps_imu` | Full EKF fusing IMU + GPS. Waits for first GPS fix to set origin. Outdoor use. |
 
+See [the EKF correction record](EKF_Review.md) for the active model and limitations. In GPS mode the enabled controller starts the gpsd reader. Fixes require synchronized UTC and an age of 0–2 seconds. Each timestamp is used once, with velocity gated at 0.2 m/s.
+
 Odometry always runs regardless of mode, so both dead-reckoning and EKF columns appear in every CSV. EKF columns are empty strings when the EKF is not active.
 
 **Examples:**

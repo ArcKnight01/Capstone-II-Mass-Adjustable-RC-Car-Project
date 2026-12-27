@@ -148,6 +148,7 @@ class Odometry(object):
         self.__orientation_source: str = (
             orientation_source if orientation_source in OrientationSource.ALL else OrientationSource.BNO055
         )
+        self.__imu_is_fresh = False
         self.__imu.set_orientation_source(self.__orientation_source)
         
         if calibrate_imu:
@@ -174,6 +175,7 @@ class Odometry(object):
         self.__previous_acceleration :          tuple       = (0,0,0)
         self.__previous_velocity :              tuple       = (0,0,0)
         self.__previous_position :              tuple       = initial_position
+        self.__gyro = (0., 0., 0.)
         self.__raw_gyro :                       tuple       = (0,0,0)
         self.__quaternion :                     tuple       = (1,0,0,0)
         self.__rotation_matrix :                np.ndarray  = np.eye(3, dtype=float)
@@ -511,6 +513,7 @@ class Odometry(object):
             'angular_velocity' : self.__gyro,
             'magnetic' : self.__magnetometer,
             'quaternion' : self.__quaternion,
+            'imu_is_fresh': self.__imu_is_fresh,
             'orientation_source': self.__orientation_source,
         }
     
@@ -536,11 +539,13 @@ class Odometry(object):
         self.__temperature = self.__imu.get_temperature()
         
         self.__raw_gyro = self.__imu.get_raw_gyro()
+        self.__imu_is_fresh = self.__imu.gyro_is_fresh
 
-        self.__gyro = self._apply_vector_moving_average_filters(
-            self.__raw_gyro,
-            self.__gyro_filters,
-        )
+        if self.__imu.gyro_is_fresh:
+            self.__gyro = self._apply_vector_moving_average_filters(
+                self.__raw_gyro,
+                self.__gyro_filters,
+            )
 
         self.__raw_acceleration = self.__imu.get_raw_acceleration()
 
@@ -548,27 +553,40 @@ class Odometry(object):
 
         self.__gravity = self.__imu.get_gravity_vector()
         self.__raw_body_acceleration = self.__imu.get_linear_acceleration()
-        body_acceleration = self._apply_vector_moving_average_filters(
-            self.__raw_body_acceleration,
-            self.__linear_acceleration_filters,
-        )
-        self.__body_acceleration = self._apply_vector_low_pass_filters(
-            body_acceleration,
-            self.__linear_acceleration_low_pass_filters,
-            dt,
-        )
-        self.__quaternion = self.__imu.get_quaternion(source=self.__orientation_source, dt=dt)
+        if self.__imu.acceleration_is_fresh:
+            body_acceleration = self._apply_vector_moving_average_filters(
+                self.__raw_body_acceleration,
+                self.__linear_acceleration_filters,
+            )
+            self.__body_acceleration = self._apply_vector_low_pass_filters(
+                body_acceleration,
+                self.__linear_acceleration_low_pass_filters,
+                dt,
+            )
+        if self.__orientation_source == OrientationSource.MAHONY:
+            self.__quaternion = self.__imu.update_external_fusion(dt=dt, reuse_sample=True)
+        else:
+            self.__quaternion = self.__imu.get_quaternion(source=self.__orientation_source, dt=dt)
         self._update_rotation_matrix(self.__quaternion)
 
         body_acceleration_vector = self._to_vector3(self.__body_acceleration)
         world_acceleration_vector = self.__rotation_matrix @ body_acceleration_vector
         self.__acceleration = tuple(world_acceleration_vector.tolist())
 
-        absolute_orientation = self._apply_angle_low_pass_filters(
-            self.__imu.get_euler_angles(source=self.__orientation_source, dt=dt),
-            self.__orientation_low_pass_filters,
-            dt,
-        )
+        if self.__orientation_source == OrientationSource.MAHONY:
+            # update_external_fusion already integrated this interval.
+            euler = quaternion_to_euler_angle(*self.__quaternion)
+        else:
+            euler = self.__imu.get_euler_angles(source=self.__orientation_source, dt=dt)
+        self.__imu_is_fresh = (self.__imu_is_fresh and self.__imu.acceleration_is_fresh
+                               and self.__imu.orientation_is_fresh)
+        absolute_orientation = self.__absolute_orientation
+        if self.__imu.orientation_is_fresh:
+            absolute_orientation = self._apply_angle_low_pass_filters(
+                euler,
+                self.__orientation_low_pass_filters,
+                dt,
+            )
         zeroed_orientation = self._to_vector3(self.__imu.get_zeroed_orientation())
         self.__absolute_orientation = absolute_orientation
         
