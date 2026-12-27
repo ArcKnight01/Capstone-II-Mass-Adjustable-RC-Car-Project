@@ -1,6 +1,6 @@
 ekf:
   enabled: true
-  model_type: dynamic_single_track
+  model_type: kinematic  # Controller selects the mode, default odometry_only
   steering_sign_convention: negative-left
   low_speed_velocity_update_threshold_mps: 0.2
   reference_models:
@@ -38,8 +38,8 @@ updates:
   use_gps_velocity: true
   use_imu_yaw: true
   use_imu_yaw_rate: true
-  use_steering_as_predict_input: true
-  use_roll_pitch_for_load_transfer_only: true
+  use_steering_as_predict_input: false  # argument retained, ignored by prediction
+  use_roll_pitch_for_load_transfer_only: false
 
 future_inputs:
   use_steering_in_predict: true
@@ -52,25 +52,14 @@ state_definition:
     - p_e_m
     - p_n_m
     - yaw_rad
-    - v_x_body_mps
-    - v_y_body_mps
-    - yaw_rate_radps
-    - accel_bias_x_mps2
-    - gyro_bias_z_radps
-  planned_dynamics_augmented_state:
-    - p_e_m
-    - p_n_m
-    - yaw_rad
-    - v_x_body_mps
-    - v_y_body_mps
-    - yaw_rate_radps
     - roll_rad
     - pitch_rad
+    - v_x_body_mps
+    - v_y_body_mps
+    - yaw_rate_radps
     - accel_bias_x_mps2
+    - accel_bias_y_mps2
     - gyro_bias_z_radps
-  notes:
-    - roll and pitch are planned to enter through the dynamics/load-transfer model first
-    - they may or may not become estimated states depending on observability
 
 measurement_model:
   gps_position:
@@ -89,16 +78,14 @@ measurement_model:
     output: [yaw_rate_radps_plus_bias]
   steering:
     enabled: true
-    role: predict_input
+    role: logged_only
     notes:
-      - steering is currently more trustworthy as an input than as a direct state measurement
+      - steering is recorded and passed through the interface but ignored by the kinematic model
 
 initialization:
   local_origin_source: first_good_gps_fix
   initial_yaw_source_priority:
     - imu_fused_yaw
-    - gps_track
-    - zero
   initial_velocity_source_priority:
     - gps_speed_track
     - zero

@@ -233,7 +233,7 @@ class IMU(object):
 
     magnetic - This is a 3-tuple of X, Y, Z axis magnetometer values in microteslas.
 
-    gyro - This is a 3-tuple of X, Y, Z axis gyroscope values in degrees per second.
+    gyro - This is a 3-tuple of X, Y, Z axis gyroscope values in radians per second.
 
     euler - This is a 3-tuple of orientation Euler angle values.
 
@@ -471,6 +471,11 @@ class IMU(object):
         self.__post_calibration_gravity_reference   : float             = STANDARD_GRAVITY_MPS2 #TODO this should be magnitude reference
 
         # The last temperature value
+        self.gyro_is_fresh = False
+        self.acceleration_is_fresh = False
+        self.orientation_is_fresh = False
+        self.raw_acceleration_is_fresh = False
+        self.magnetic_is_fresh = False
         self.__last_val                 : int               = 0xFFFF
         self.__last_temperature         : int               = 0
 
@@ -883,32 +888,32 @@ class IMU(object):
 
         return quaternion_tuple
 
-    def get_corrected_raw_acceleration(self) -> tuple[float, float, float]:
+    def get_corrected_raw_acceleration(self, *, reuse_sample: bool = False) -> tuple[float, float, float]:
         """
         Retrieve raw acceleration corrected for the external fusion path.
         """
         corrected = self._apply_affine_calibration(
-            self._to_vector3(self.get_raw_acceleration()),
+            self._to_vector3(self.__last_raw_acceleration if reuse_sample else self.get_raw_acceleration()),
             self.__raw_acceleration_bias,
             self.__raw_acceleration_correction_matrix,
         )
         return self._vector_to_tuple(corrected)
 
-    def get_corrected_raw_gyro(self) -> tuple[float, float, float]:
+    def get_corrected_raw_gyro(self, *, reuse_sample: bool = False) -> tuple[float, float, float]:
         """
         Retrieve raw gyroscope data corrected for the external fusion path.
         """
-        corrected = self._to_vector3(self.get_raw_gyro())
+        corrected = self._to_vector3(self.__last_raw_gyro if reuse_sample else self.get_raw_gyro())
         if corrected is None:
             return (0.0, 0.0, 0.0)
         return self._vector_to_tuple(corrected - self.__raw_gyro_bias)
 
-    def get_corrected_raw_magnetometer(self) -> tuple[float, float, float]:
+    def get_corrected_raw_magnetometer(self, *, reuse_sample: bool = False) -> tuple[float, float, float]:
         """
         Retrieve raw magnetic data corrected for the external fusion path.
         """
         corrected = self._apply_affine_calibration(
-            self._to_vector3(self.get_raw_magnetometer()),
+            self._to_vector3(self.__last_raw_magnetometer if reuse_sample else self.get_raw_magnetometer()),
             self.__raw_magnetometer_bias,
             self.__raw_magnetometer_correction_matrix,
         )
@@ -933,13 +938,16 @@ class IMU(object):
         self,
         dt: float | None = None,
         *,
+        reuse_sample: bool = False,
         acceleration: tuple | list | np.ndarray | None = None,
         gyro: tuple | list | np.ndarray | None = None,
         magnetic: tuple | list | np.ndarray | None = None,
     ) -> tuple[float, float, float, float]:
         """
-        Advance the external Mahony orientation estimate from corrected raw data.
+        Advance Mahony once with gyro in rad/s. Odometry sets reuse_sample
+        after reading all three raw vectors for the current tick.
         """
+        self.orientation_is_fresh = False
         if not self.__enable_external_fusion:
             return self.__last_mahony_quaternion
 
@@ -958,18 +966,21 @@ class IMU(object):
             return self.__last_mahony_quaternion
 
         accel_vector = self._to_vector3(
-            self.get_corrected_raw_acceleration() if acceleration is None else acceleration
+            self.get_corrected_raw_acceleration(reuse_sample=reuse_sample) if acceleration is None else acceleration
         )
         gyro_vector = self._to_vector3(
-            self.get_corrected_raw_gyro() if gyro is None else gyro
+            self.get_corrected_raw_gyro(reuse_sample=reuse_sample) if gyro is None else gyro
         )
         mag_vector = self._to_vector3(
-            self.get_corrected_raw_magnetometer() if magnetic is None else magnetic
+            self.get_corrected_raw_magnetometer(reuse_sample=reuse_sample) if magnetic is None else magnetic
         )
 
         accel_unit = _normalize_vector(accel_vector)
-        gyro_rates = np.deg2rad(gyro_vector) if gyro_vector is not None else np.zeros(3, dtype=float)
-        if accel_unit is None:
+        gyro_rates = gyro_vector
+        if (accel_unit is None or gyro_vector is None
+                or (acceleration is None and not self.raw_acceleration_is_fresh)
+                or (gyro is None and not self.gyro_is_fresh)
+                or (self.__mahony_use_magnetometer and magnetic is None and not self.magnetic_is_fresh)):
             return self.__last_mahony_quaternion
 
         q = self.__mahony_quaternion
@@ -992,6 +1003,7 @@ class IMU(object):
         q_dot = 0.5 * _quaternion_multiply(q, np.array([0.0, *corrected_gyro], dtype=float))
         q = _normalize_quaternion(q + q_dot * dt)
 
+        self.orientation_is_fresh = True
         self.__mahony_quaternion = q
         quaternion_tuple = tuple(q.tolist())
         self.__last_mahony_quaternion = quaternion_tuple
@@ -1023,10 +1035,11 @@ class IMU(object):
 
         euler = self._safe_sensor_read(
             lambda: normalize_bno055_euler(self.__sensor.euler),
-            self.__last_euler,
+            None,
             context="Euler angles",
         )
-        if euler is None:
+        self.orientation_is_fresh = self._to_vector3(euler) is not None
+        if not self.orientation_is_fresh:
             return self.__last_euler
 
         self.__last_euler = euler
@@ -1075,9 +1088,10 @@ class IMU(object):
         """
         linear_acceleration = self._safe_sensor_read(
             lambda: self._to_vector3(self.__sensor.linear_acceleration),
-            self._to_vector3(self.__last_linear_acceleration),
+            None,
             context="linear acceleration",
         )
+        self.acceleration_is_fresh = linear_acceleration is not None
         if linear_acceleration is None:
             return self.__last_linear_acceleration
 
@@ -1101,7 +1115,7 @@ class IMU(object):
         """
         gravity_vector = self._safe_sensor_read(
             lambda: self._to_vector3(self.__sensor.gravity),
-            self._to_vector3(self.__last_gravity_vector),
+            None,
             context="gravity vector",
         )
         if gravity_vector is None:
@@ -1127,9 +1141,10 @@ class IMU(object):
         """
         raw_acceleration = self._safe_sensor_read(
             lambda: self._to_vector3(self.__sensor.acceleration),
-            self._to_vector3(self.__last_raw_acceleration),
+            None,
             context="raw acceleration",
         )
+        self.raw_acceleration_is_fresh = raw_acceleration is not None
         if raw_acceleration is None:
             return self.__last_raw_acceleration
 
@@ -1153,10 +1168,11 @@ class IMU(object):
         """
         gyro = self._safe_sensor_read(
             lambda: self.__sensor.gyro,
-            self.__last_raw_gyro,
+            None,
             context="gyroscope",
         )
-        if gyro is None:
+        self.gyro_is_fresh = self._to_vector3(gyro) is not None
+        if not self.gyro_is_fresh:
             return self.__last_raw_gyro
 
         self.__last_raw_gyro = gyro
@@ -1177,10 +1193,11 @@ class IMU(object):
         """
         magnetic = self._safe_sensor_read(
             lambda: self.__sensor.magnetic,
-            self.__last_raw_magnetometer,
+            None,
             context="magnetometer",
         )
-        if magnetic is None:
+        self.magnetic_is_fresh = self._to_vector3(magnetic) is not None
+        if not self.magnetic_is_fresh:
             return self.__last_raw_magnetometer
 
         self.__last_raw_magnetometer = magnetic

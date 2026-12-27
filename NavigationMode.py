@@ -27,21 +27,17 @@ class NavigationMode:
         immediately from the BNO055 orientation without waiting for a GPS fix.
 
         In this mode the EKF:
-          - predicts using body-frame longitudinal acceleration + steering angle
-          - updates roll, pitch, yaw from BNO055 NDOF orientation (100 Hz, high trust)
-          - updates yaw rate from gyro z
-          - updates lateral acceleration from the tire-force model
-          - estimates accelerometer and gyro biases online
-          - position drifts slowly (no absolute reference) — expected behaviour
+          - predicts using longitudinal acceleration, ignoring steering
+          - corrects roll, pitch, yaw and gyro z on fresh samples (nominal 10 Hz)
+          - leaves lateral acceleration fusion disabled
 
-        Original intent: trust the BNO055 NDOF orientation completely and use
-        the dynamics model + lateral accelerometer to constrain velocity better
-        than raw double-integration can achieve.
+        Position and velocity drift. IMU alone cannot identify the two
+        accelerometer biases in this model.
 
     EKF_GPS_IMU : str
         Full EKF with GPS position + velocity + IMU orientation/rate/accel fusion.
         The EKF waits for the first valid GPS fix to set the local ENU origin and
-        initialise position, then runs all updates each loop.
+        initialise position, then corrects GPS once per new valid timestamp.
 
         GPS position accuracy is ~2.5 m (very large for an RC car), so its R matrix
         entry is large and it gets low weight.  GPS velocity accuracy is much better

@@ -14,7 +14,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 import math
-import utm
 
 import numpy as np
 
@@ -80,6 +79,7 @@ def get_local_pos(datum_position, latlon):
         Local east/north offsets in meters relative to the datum.
     """
     Datum_Easting, Datum_Northing, Datum_zone_number, Datum_zone_letter = datum_position
+    import utm
     Robot_Easting, Robot_Northing, Robot_zone_number, Robot_zone_letter = utm.from_latlon(
         latlon[0],
         latlon[1],

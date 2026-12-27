@@ -1,6 +1,6 @@
 # EKF, Dynamics, and Odometry: Math Reference
 
-This document explains the math implemented in `ExtendedKalmanFilter.py`, `DynamicsModel.py`, and `Odometry.py`, using the active values from `config/`.
+For the active kinematic predictor, timing, noise assumptions and verification, see [EKF_Review.md](EKF_Review.md). Bicycle dynamics and the lateral measurement below are retained as offline references.
 
 **KaTeX notation:** inline math uses `$...$`, display math uses `$$...$$`. Position is $x$, velocity is $\dot{x}$, acceleration is $\ddot{x}$.
 
@@ -31,20 +31,11 @@ The EKF alternates between **predict** (dynamics model propagates the state forw
 
 ### File Roles
 
-`DynamicsModel.py` owns the **process model** — the nonlinear continuous-time derivative $\dot{\mathbf{x}} = f(\mathbf{x}, \mathbf{u})$ derived from Newton's second law (single-track bicycle model). It also provides the discrete approximation $f_d$ used by the EKF predict step and computes derived quantities (slip angles, tire forces, load transfer, handling balance) useful for analysis.
-
-`ExtendedKalmanFilter.py` owns the **filter state and covariance**. It calls `DynamicsModel` for the predict step and applies sensor corrections in the update step. No vehicle physics lives here.
-
-`config/vehicle.yaml`, `config/ekf.yaml`, `config/sensors.yaml` are the single source of truth for all parameters. Both files load from these so changing a tire stiffness or a noise sigma propagates everywhere automatically.
-
-The separation allows:
-- developing and tuning the tire model without touching the filter
-- swapping in a different motion model by modifying only `DynamicsModel.py`
-- running the dynamics model standalone for simulation or analysis
+The EKF owns the state, covariance and kinematic prediction in `ExtendedKalmanFilter.propagate_process_model`. It rotates planar body velocity into ENU, integrates yaw rate and advances longitudinal velocity using bias-corrected acceleration. Steering is logged. `DynamicsModel.py` retains the separate bicycle model for analysis.
 
 ### Why is the dynamics model needed?
 
-A linear Kalman filter uses a constant transition matrix $\mathbf{J}$ that maps $\mathbf{x}_k = \mathbf{J}\mathbf{x}_{k-1}$ — only valid when motion is linear. For a vehicle, position derivatives depend on $\sin\psi$ and $\cos\psi$, and the lateral dynamics couple velocity, yaw rate, and steering nonlinearly. The EKF handles this by *linearising* $f$ at each step: it evaluates the full nonlinear model once to propagate the mean, then takes the Jacobian $\mathbf{J}_k = \partial f_d/\partial \mathbf{x}$ to propagate the covariance. The Jacobian is computed numerically using central differences.
+A linear Kalman filter uses a constant transition matrix $\mathbf{J}$ that maps $\mathbf{x}_k = \mathbf{J}\mathbf{x}_{k-1}$ — only valid when motion is linear. For a vehicle, position derivatives depend on $\sin\psi$ and $\cos\psi$, and this rotation alone makes the prediction nonlinear. The EKF handles this by *linearising* $f$ at each step: it evaluates the full nonlinear model once to propagate the mean, then takes the Jacobian $\mathbf{J}_k = \partial f_d/\partial \mathbf{x}$ to propagate the covariance. The Jacobian is computed numerically using central differences.
 
 ### Software Architecture Diagram
 
@@ -55,19 +46,18 @@ id: 371d031e-7ddf-41dd-a4a9-e0073a6b5b9b
 %%{init: {'flowchart': {'curve': 'step'}}}%%
 flowchart LR
     CFG["config/\nvehicle.yaml\nekf.yaml\nsensors.yaml"]
-    DM["DynamicsModel\nf(x,u) — process model\nslip angles, tire forces\nload transfer, handling"]
+    DM["DynamicsModel\noffline analysis\nslip angles, tire forces\nload transfer, handling"]
     EKF["ExtendedKalmanFilter\nstate x, covariance P\npredict + update"]
     GPS["GPS MTK3339\n(position, velocity)"]
-    IMU["IMU BNO055\n(yaw, roll, pitch,\nyaw rate, lateral accel)"]
+    IMU["IMU BNO055\n(yaw, roll, pitch,\nyaw rate, longitudinal accel)"]
     RC["RC Receiver\n(steering angle)"]
     OUT["Estimate\nx_k+ and P_k+"]
 
     CFG --> DM
     CFG --> EKF
-    DM -->|"f_d(x,u)  F_k"| EKF
     GPS --> EKF
     IMU --> EKF
-    RC -->|"delta — predict input"| EKF
+    RC -->|"delta — ignored"| EKF
     EKF --> OUT
 ```
 
@@ -141,7 +131,7 @@ $$
 | 9 | $b_{ay}$ | IMU lateral accelerometer bias (m/s²) |
 | 10 | $b_{gz}$ | IMU gyro z-axis bias (rad/s) |
 
-Roll $\phi$ and pitch $\theta$ are treated as **random-walk states** in the predict step (derivative = 0) and corrected every loop iteration by the BNO055 NDOF orientation measurements. $b_{ay}$ captures any systematic offset in the lateral accelerometer axis.
+Roll $\phi$ and pitch $\theta$ are treated as **random-walk states** in the predict step (derivative = 0) and corrected every loop iteration by the BNO055 NDOF orientation measurements. $b_{ay}$ is unobserved with lateral fusion disabled.
 
 ### Control input
 
@@ -155,15 +145,15 @@ $$
 |:---|:---|---:|:---|
 | GPS MTK3339 | position $(x_e, x_n)$ | 1–10 Hz | $\sigma \approx 2.5$ m — deliberately low weight |
 | GPS MTK3339 | ENU velocity | 1–10 Hz | $\sigma \approx 0.05$ m/s — much more reliable than position |
-| BNO055 NDOF | yaw $\psi$ | 100 Hz | Euler angles, $\sigma \approx 0.026$ rad |
-| BNO055 NDOF | roll $\phi$ | 100 Hz | Euler angles, $\sigma \approx 0.026$ rad |
-| BNO055 NDOF | pitch $\theta$ | 100 Hz | Euler angles, $\sigma \approx 0.026$ rad |
-| BNO055 NDOF | gyro z (yaw rate) | 100 Hz | $\sigma \approx 0.0014$ rad/s |
-| BNO055 NDOF | lateral linear accel | 100 Hz | gravity-removed, $\sigma \approx 0.012$ m/s² |
+| BNO055 NDOF | yaw $\psi$ | ~10 Hz | Euler angles, $\sigma \approx 0.026$ rad |
+| BNO055 NDOF | roll $\phi$ | ~10 Hz | Euler angles, $\sigma \approx 0.026$ rad |
+| BNO055 NDOF | pitch $\theta$ | ~10 Hz | Euler angles, $\sigma \approx 0.026$ rad |
+| BNO055 NDOF | gyro z (yaw rate) | ~10 Hz | $\sigma \approx 0.0014$ rad/s |
+| BNO055 NDOF | lateral linear accel | disabled | gravity-removed, $\sigma \approx 0.012$ m/s² |
 
 ---
 
-## 5. DynamicsModel.py: Nonlinear Vehicle Motion Model
+## 5. Offline bicycle model in DynamicsModel.py
 
 ### 5.1 Body-to-World Rotation
 
@@ -284,7 +274,7 @@ $$
 
 Think of $\mathbf{P}$ as an ellipsoid of uncertainty. $\mathbf{J}_k \mathbf{P} \mathbf{J}_k^T$ stretches and rotates the ellipsoid according to how the nonlinear dynamics would distort a small cloud of nearby states. $\mathbf{Q}_k$ inflates it to account for unmodelled forces and bias drift.
 
-### 6.2 Physical Meaning of the Non-Zero Entries
+### 6.2 Nonzero entries for the offline bicycle model
 
 From the analytic continuous-time Jacobian $\mathbf{A} = \partial f/\partial \mathbf{x}$:
 
@@ -294,7 +284,7 @@ From the analytic continuous-time Jacobian $\mathbf{A} = \partial f/\partial \ma
 - $A_{5,8} = -1$: the accelerometer bias state directly reduces the effective longitudinal acceleration — uncertainty in $b_{ax}$ maps to uncertainty in $\ddot{x}_x$.
 - Rows 3 and 4 ($\phi$, $\theta$) are all zero — roll and pitch have zero process derivative, so they contribute nothing to the predicted state but their covariance grows each step via $Q$.
 
-### 6.3 Analytic Continuous-Time Jacobian (for intuition)
+### 6.3 Offline bicycle Jacobian
 
 Using column indices $[x_e, x_n, \psi, \phi, \theta, \dot{x}_x, \dot{x}_y, r, b_{ax}, b_{ay}, b_{gz}]$ and letting $c = \cos\psi$, $s = \sin\psi$:
 
@@ -345,31 +335,13 @@ $\mathbf{Q}_k$ is the honest admission that the dynamics model is imperfect. Eve
 - *IMU bias drift* — biases are modelled as constants ($\dot{b} = 0$) but real biases drift slowly with temperature. $\mathbf{Q}$ injects small uncertainty each step so the filter stays willing to let them change.
 - *Roll and pitch dynamics* — $\dot{\phi} = \dot{\theta} = 0$ is a deliberate simplification; $\mathbf{Q}$ keeps those estimates responsive between high-rate IMU updates.
 
-The current $\mathbf{Q}$ is diagonal (states treated as uncorrelated in their noise):
-
-$$
-\mathbf{Q}(\Delta t) = \mathrm{diag}\!\left(
-10^{-4},\;
-10^{-4},\;
-(\sigma_{\dot\psi}\Delta t)^2,\;
-(\sigma_\phi\Delta t)^2,\;
-(\sigma_\theta\Delta t)^2,\;
-(\sigma_v\Delta t)^2,\;
-(\sigma_v\Delta t)^2,\;
-(\sigma_{\dot\psi}\Delta t)^2,\;
-(\sigma_{b_a}\Delta t)^2,\;
-(\sigma_{b_a}\Delta t)^2,\;
-(\sigma_{b_g}\Delta t)^2
-\right)
-$$
-
-Numerically (per state, at $\Delta t = 0.01$ s for a 100 Hz IMU loop):
+The diagonal below uses elapsed seconds $\Delta t$. The yaw and rate share angular acceleration, giving $Q_{2,7}=Q_{7,2}=\sigma_\alpha^2\Delta t^3/2$ with $\sigma_\alpha=2$ rad/s². Position and tilt remain provisional (see the review record).
 
 | Index | State | $Q$ entry |
 |---:|:---:|:---|
 | 0 | $x_e$ | $10^{-4}$ (position integration error is small) |
 | 1 | $x_n$ | $10^{-4}$ |
-| 2 | $\psi$ | $(2.0\,\Delta t)^2$ |
+| 2 | $\psi$ | $(2.0\,\Delta t^2/2)^2$ |
 | 3 | $\phi$ | $(0.026\,\Delta t)^2$ |
 | 4 | $\theta$ | $(0.026\,\Delta t)^2$ |
 | 5 | $\dot{x}_x$ | $(1.5\,\Delta t)^2$ |
@@ -385,7 +357,7 @@ Numerically (per state, at $\Delta t = 0.01$ s for a 100 Hz IMU loop):
 
 ## 8. Predict Step
 
-Predict runs every loop iteration, driven by IMU longitudinal acceleration and steering angle:
+Prediction uses fresh IMU longitudinal acceleration and elapsed time.
 
 $$
 \mathbf{x}_k^- = f_d(\mathbf{x}_{k-1}^+, \mathbf{u}_k)
@@ -514,7 +486,7 @@ $$
 h_r(\mathbf{x}) = [r + b_{gz}], \qquad \mathbf{H}_r = [0\;0\;0\;0\;0\;0\;0\;1\;0\;0\;1], \qquad \mathbf{R}_r = [0.0014^2] = [1.96\times10^{-6}]
 $$
 
-### 9.7 IMU Lateral Acceleration (NEW, numerical H)
+### 9.7 IMU Lateral Acceleration (disabled, numerical H)
 
 The BNO055 gravity-compensated lateral linear acceleration in the body frame is:
 
@@ -528,13 +500,13 @@ $$
 a_{\text{linear},y} = -\dot{x}_x r + \frac{F_{yf}\cos\delta + F_{yr}}{m} + \dot{x}_x r = \frac{F_{yf}\cos\delta + F_{yr}}{m}
 $$
 
-The centripetal term $\dot{x}_x r$ cancels exactly. The BNO055 lateral reading is precisely the lateral tire force divided by mass. The measurement model is:
+The centripetal term $\dot{x}_x r$ cancels exactly. This approximation assumes tire forces account for all lateral acceleration. The measurement model is:
 
 $$
 h_\text{lat}(\mathbf{x},\delta) = \frac{F_{yf}(\mathbf{x})\cos\delta_\text{math} + F_{yr}(\mathbf{x})}{m} + b_{ay}
 $$
 
-where $F_{yf}$ and $F_{yr}$ depend nonlinearly on $\dot{x}_x$, $\dot{x}_y$, and $r$ through the slip angles. The Jacobian $\mathbf{H}_\text{lat}$ is computed numerically via central differences. $b_{ay}$ (index 9) captures any systematic offset in the lateral axis. This update is skipped below the configured low-speed threshold (0.2 m/s) where the tire-force model is unreliable.
+where $F_{yf}$ and $F_{yr}$ depend nonlinearly on $\dot{x}_x$, $\dot{x}_y$, and $r$ through the slip angles. The Jacobian $\mathbf{H}_\text{lat}$ is computed numerically via central differences. $b_{ay}$ (index 9) captures any systematic offset in the lateral axis. Controller disables this update at all speeds. The 0.2 m/s threshold applies to GPS velocity.
 
 $$
 \mathbf{R}_\text{lat} = [0.012^2] = [1.44\times10^{-4}]\;\text{m}^2/\text{s}^4
@@ -694,7 +666,7 @@ This legacy north estimate is implemented in `IMU.manual_find_north()` and reuse
 
 ## 14. Main Loop and Flow Diagrams
 
-### High-Level EKF Flow
+### GPS mode after selecting the EKF
 
 ```mermaid
 %%{init: {'flowchart': {'curve': 'step'}}}%%
@@ -717,13 +689,10 @@ flowchart LR
     K0 --> K1["Update IMU pitch theta"]
     K1 --> K2["Update IMU yaw psi"]
     K2 --> K3["Update IMU yaw rate r"]
-    K3 --> K4{Speed above threshold?}
-    K4 -- Yes --> K5["Update IMU lateral accel"]
-    K4 -- No --> K6{GPS position available?}
-    K5 --> K6
+    K3 --> K6{New valid GPS timestamp?}
     K6 -- Yes --> K7["Update GPS position"]
-    K6 -- No --> K8{GPS speed and track available?}
-    K7 --> K8
+    K6 -- No --> K10
+    K7 --> K8{Valid track and speed at least 0.2 m/s?}
     K8 -- Yes --> K9["Update GPS velocity"]
     K8 -- No --> K10["Publish x_k+ and P_k+"]
     K9 --> K10
@@ -735,7 +704,7 @@ flowchart LR
 ```mermaid
 %%{init: {'flowchart': {'curve': 'step'}}}%%
 flowchart LR
-    A["Current state x_k-1+\nand covariance P_k-1+"] --> B["DynamicsModel\nf_d(x,u)"]
+    A["Current state x_k-1+\nand covariance P_k-1+"] --> B["Kinematic prediction\nf_d(x,u)"]
     U["Input u_k\n[accel_x_meas, delta_logged]"] --> B
     B --> C["Predicted state x_k-\n(forward Euler)"]
     C --> D["Numerical Jacobian\ncentral differences"]
@@ -745,7 +714,7 @@ flowchart LR
     C --> G["Sensor model h(x)\nanalytic or numerical H_k"]
     G --> H["Predicted measurement h(x_k-)"]
     H --> I["Innovation y_k = z_k - h(x_k-)"]
-    Z["Sensor measurement z_k\n(GPS, IMU orientation,\nIMU rate, IMU lateral accel)"] --> I
+    Z["Sensor measurement z_k\n(GPS, IMU orientation,\nIMU rate)"] --> I
     I --> J["S_k = H_k P_k- H_k^T + R_k"]
     J --> K["K_k = P_k- H_k^T S_k^-1"]
     K --> L["x_k+ = x_k- + K_k y_k"]
@@ -766,7 +735,7 @@ initialize state x = [pe, pn, psi, phi, theta, vx, vy, r, bax, bay, bgz]^T
 seed psi, phi, theta from BNO055 NDOF orientation
 ```
 
-**Main loop (runs at IMU rate, ~100 Hz):**
+**Main loop (nominal 10 Hz with fresh IMU):**
 
 ```
 repeat:
@@ -782,15 +751,12 @@ repeat:
 
     update IMU roll     phi   (get_euler_angles()[0])
     update IMU pitch    theta (get_euler_angles()[1])
-    update IMU yaw      psi   (get_euler_angles()[2])  -- when magnetics are trustworthy
+    update IMU yaw      psi   (get_euler_angles()[2])
     update IMU yaw rate r     (get_raw_gyro()[2])
-    if |vx_est| >= 0.2 m/s:
-        update IMU lateral accel (get_linear_acceleration()[1])
-
-    if GPS fix valid:
+    if GPS mode and new valid fix within age limit:
         update GPS position (lat, lon)
-    if GPS speed and track available and speed >= 0.2 m/s:
-        update GPS velocity
+        if GPS speed and track available and speed >= 0.2 m/s:
+            update GPS velocity
 
     publish x^+ and P^+
 ```
@@ -880,7 +846,7 @@ The BNO055 sensor run in **NDOF (Nine Degrees of Freedom) fusion mode** includes
 
 Because of this, the *orientation* output (Euler angles / quaternion) from the BNO055 NDOF is far more reliable than integrating raw gyro or accelerometer readings. This is the design intent: trust the BNO055 orientation heavily (small $\mathbf{R}$ entries for yaw, roll, pitch updates), use the linear acceleration and yaw rate as complementary inputs, and let the EKF only need to track the *residual* bias not corrected by the chip.
 
-**Practical implication:** the bias states $b_{ax}$, $b_{ay}$, $b_{gz}$ in the EKF represent *residual errors* on top of what NDOF already removes. They will typically converge to small values and stay small during normal operation. Monitoring the diagonal entries of $\mathbf{P}$ for these states tells you how certain the EKF is about the residual bias.
+Bias convergence requires observability. IMU-only updates cannot identify the accelerometer biases here. The lateral bias is uncoupled even with GPS.
 
 ### 15.5 Signs that the Filter is Healthy
 
@@ -911,7 +877,7 @@ $$
 | IMU roll | $[\phi]$ | analytic | $[6.76\times10^{-4}]$ rad² |
 | IMU pitch | $[\theta]$ | analytic | $[6.76\times10^{-4}]$ rad² |
 | IMU yaw rate | $[r + b_{gz}]$ | analytic | $[1.96\times10^{-6}]$ rad²/s² |
-| IMU lateral accel | $[(F_{yf}\cos\delta+F_{yr})/m + b_{ay}]$ | numerical | $[1.44\times10^{-4}]$ m²/s⁴ |
+| IMU lateral accel (disabled) | $[(F_{yf}\cos\delta+F_{yr})/m + b_{ay}]$ | numerical | $[1.44\times10^{-4}]$ m²/s⁴ |
 
 ---
 

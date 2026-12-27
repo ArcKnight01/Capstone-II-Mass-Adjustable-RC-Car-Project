@@ -31,7 +31,7 @@ Data flow:
   1. Odometry.update() → IMU accel/gyro/orientation → velocity/position (always)
   2. If EKF mode active: predict() → IMU updates → optional GPS updates
   3. build_log_row() writes both Odometry and EKF columns to CSV every loop
-  4. GPS data is injected externally via inject_gps_data() when available
+  4. GPS mode polls the background gpsd reader during run().
 
 Usage:
     python Controller.py [output_filename] [verbose]
@@ -260,10 +260,6 @@ class Controller:
 
         self.__battery = Battery()
         self.__clock = Clock()
-        self.__tickTimer = Clock()
-        self.__tickTimer.reset()
-        self.__tickTimer.update()
-        self.__delT = self.__tickTimer.get_time("run")
         self.__clock.reset()
         self.__clock.update()
         self.__runtime = self.__clock.get_time("run")
@@ -284,7 +280,8 @@ class Controller:
             self.receiver = None
 
         # Reset timers after startup / calibration.
-        self.__tickTimer.reset()
+        self.__tickTimer = time.monotonic()
+        self.__delT = loop_delay
         self.__clock.reset()
         self.__clock.update()
         self.__runtime = self.__clock.get_time("run")
@@ -294,6 +291,7 @@ class Controller:
         self._ekf: ExtendedKalmanFilter | None = None
         self._ekf_initialized: bool = False
         # Latest GPS data dict.  Populated via inject_gps_data().
+        self._gps_reader = None
         self._gps_data: dict = {
             'has_2d_fix': False,
             'latitude': None,
@@ -340,7 +338,8 @@ class Controller:
         Parameters
         ----------
         gps_data : Mapping[str, object]
-            Dict with any subset of:
+            A complete snapshot with an ISO UTC timestamp in timestamp or an aware
+            timestamp_datetime, a fix flag and both coordinates. Other fields are optional.
               'has_2d_fix'  (bool)
               'latitude'    (float, decimal degrees)
               'longitude'   (float, decimal degrees)
@@ -350,25 +349,33 @@ class Controller:
               'epy_m'       (float, north position error 1-sigma)
               'eps_m_s'     (float, speed error 1-sigma)
         """
-        self._gps_data.update(gps_data)
+        self._gps_data = dict(gps_data)
 
     def run(self) -> None:
         """Run the update loop until KeyboardInterrupt."""
         try:
+            if self.__enabled and NavigationMode.uses_gps(self._navigation_mode):
+                from GPS_System import GPS_System
+                self._gps_reader = GPS_System()
+                self._gps_reader.start()
             while True:
                 self.update()
         except KeyboardInterrupt:
             print("Controller stopped.")
+        finally:
+            if self._gps_reader is not None:
+                self._gps_reader.stop()
+                self._gps_reader = None
 
     def update(self) -> None:
         """Update all subsystems and log one CSV row."""
         self.__battery.update()
 
-        self.__tickTimer.update()
-        self.__delT = self.__tickTimer.get_time("run")
+        now = time.monotonic()
+        self.__delT = now - self.__tickTimer
         if self.__delT <= 0:
             self.__delT = self.__loop_delay
-        self.__tickTimer.reset()
+        self.__tickTimer = now
 
         self.__clock.update()
         self.__runtime = self.__clock.get_time("run")
@@ -385,6 +392,9 @@ class Controller:
         # Odometry always runs — provides IMU data for EKF and CSV baseline.
         self.odometry.update(dt=self.__delT)
         odometry_data: dict = self.odometry.get_data()
+
+        if self._gps_reader is not None:
+            self.inject_gps_data(self._gps_reader.get_data())
 
         # EKF step (only when an EKF mode is active).
         if self._ekf is not None:
@@ -430,9 +440,14 @@ class Controller:
             return
 
         # ── Extract IMU data ───────────────────────────────────────────────
-        body_accel = odometry_data.get('body_acceleration', (0.0, 0.0, 0.0))
-        angular_velocity = odometry_data.get('angular_velocity', (0.0, 0.0, 0.0))
-        abs_orientation_deg = odometry_data.get('absolute_orientation', (0.0, 0.0, 0.0))
+        if not odometry_data.get("imu_is_fresh", False):
+            return
+        body_accel = odometry_data.get("body_acceleration")
+        angular_velocity = odometry_data.get("angular_velocity")
+        abs_orientation_deg = odometry_data.get("absolute_orientation")
+        for vector in (body_accel, angular_velocity, abs_orientation_deg):
+            if np.shape(vector) != (3,) or not np.isfinite(np.asarray(vector, dtype=float)).all():
+                return
 
         accel_x = float(body_accel[0])          # longitudinal, m/s²
         accel_y = float(body_accel[1])          # lateral, m/s²
@@ -504,8 +519,8 @@ class Controller:
             print("EKF initialised (IMU-only mode) at local origin.")
 
         elif self._navigation_mode == NavigationMode.EKF_GPS_IMU:
-            gps = self._gps_data
-            if gps.get('has_2d_fix') and gps.get('latitude') is not None:
+            gps = self._ekf.consume_gps_fix(self._gps_data)
+            if gps is not None:
                 # Pass yaw_rad from IMU — more reliable than GPS track at startup.
                 self._ekf.initialize_from_gps(
                     latitude_deg=float(gps['latitude']),

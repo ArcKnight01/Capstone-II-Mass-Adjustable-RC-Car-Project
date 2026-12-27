@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from datetime import datetime, timezone
 from typing import Callable, Mapping
 
 import numpy as np
 
 from ConfigLoader import get_section, load_config_bundle, read_nested
 from DynamicsModel import DynamicsModel, VehicleParameterDefinition
+from GPS_Util import parse_gpsd_time, safe_float
 
 #TODO possibly integrate WelfordsOnlineAlgorithm.py for online estimation of mean, variance, and standard deviation of sensor noise, which could be used to adaptively tune the EKF measurement noise covariance R based on recent sensor performance.
 
@@ -121,6 +123,7 @@ INPUT_VECTOR_2D = (
 )
 
 DEFAULT_STEERING_SIGN_CONVENTION = "negative-left"
+GPS_MAXIMUM_AGE_SECONDS = 2.0  # Two nominal 1 Hz periods, assuming synchronized UTC.
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,7 @@ class NoiseParameters:
 
     @classmethod
     def from_config_bundle(cls, config_bundle: Mapping[str, Mapping[str, object]]) -> "NoiseParameters":
-        ekf_cfg = get_section(config_bundle.get("ekf"), "ekf")
+        ekf_cfg = {**get_section(config_bundle.get("ekf"), "ekf"), **(config_bundle.get("ekf") or {})}
         sensors_cfg = config_bundle.get("sensors", {})
         imu_cfg = get_section(sensors_cfg.get("imu"), "imu")
         gps_cfg = get_section(sensors_cfg.get("gps"), "gps")
@@ -233,7 +236,7 @@ def build_initial_covariance_from_config(config_bundle: Mapping[str, Mapping[str
     """
     Build the EKF initial covariance matrix from ``config/ekf.yaml``.
     """
-    ekf_cfg = get_section(config_bundle.get("ekf"), "ekf")
+    ekf_cfg = {**get_section(config_bundle.get("ekf"), "ekf"), **(config_bundle.get("ekf") or {})}
     covariance_cfg = get_section(ekf_cfg.get("initial_covariance"), "initial_covariance")
 
     position_sigma = float(covariance_cfg.get("position_sigma_m", 10.0))
@@ -387,6 +390,7 @@ def numerical_jacobian(
     fn: Callable[[np.ndarray], np.ndarray],
     x0: np.ndarray,
     epsilon: float = 1e-6,
+    *, angle_index: int | None = None,
 ) -> np.ndarray:
     """Central-difference Jacobian helper for nonlinear EKF models."""
     x = np.asarray(x0, dtype=float).reshape(-1)
@@ -398,7 +402,10 @@ def numerical_jacobian(
         delta[index] = epsilon
         y_plus = np.asarray(fn(x + delta), dtype=float).reshape(-1)
         y_minus = np.asarray(fn(x - delta), dtype=float).reshape(-1)
-        jac[:, index] = (y_plus - y_minus) / (2.0 * epsilon)
+        difference = y_plus - y_minus
+        if angle_index is not None:
+            difference[angle_index] = wrap_angle_rad(difference[angle_index])
+        jac[:, index] = difference / (2.0 * epsilon)
 
     return jac
 
@@ -407,11 +414,12 @@ def default_process_noise(
     noise: NoiseParameters = NoiseParameters(),
     dt: float = 0.1,
 ) -> np.ndarray:
-    """Build a simple diagonal process-noise matrix for the dynamic state."""
+    """Build process covariance with shared angular acceleration over dt."""
     if dt <= 0.0:
         raise ValueError("dt must be positive.")
 
     velocity_var = (noise.model_velocity_sigma_mps2 * dt) ** 2
+    # yaw_var is the variance of the yaw-rate increment, in (rad/s)^2.
     yaw_var = (noise.model_yaw_accel_sigma_radps2 * dt) ** 2
     accel_bias_var = (noise.accel_bias_walk_sigma_mps3 * dt) ** 2
     gyro_bias_var = (noise.gyro_bias_walk_sigma_radps2 * dt) ** 2
@@ -419,11 +427,11 @@ def default_process_noise(
     # step models them as random walks to let covariance grow between IMU ticks.
     attitude_var = (noise.imu_roll_sigma_rad * dt) ** 2
 
-    return np.diag(
+    covariance = np.diag(
         [
             1e-4,             # p_e   -- position integration error is small
             1e-4,             # p_n
-            yaw_var,          # psi
+            yaw_var * (dt / 2)**2,  # psi
             attitude_var,     # phi   (roll)
             attitude_var,     # theta (pitch)
             velocity_var,     # v_x
@@ -434,6 +442,9 @@ def default_process_noise(
             gyro_bias_var,    # b_gz
         ]
     )
+    # The same disturbance changes both yaw and yaw rate (EKF_Review, Eq. 2).
+    covariance[2, 7] = covariance[7, 2] = yaw_var * dt / 2
+    return covariance
 
 
 def default_measurement_noise(noise: NoiseParameters = NoiseParameters()) -> dict[str, np.ndarray]:
@@ -454,9 +465,15 @@ def gps_measurement_noise_from_data(
     noise: NoiseParameters = NoiseParameters(),
 ) -> dict[str, np.ndarray]:
     """Build GPS covariance matrices using gpsd-reported accuracy when available."""
-    sigma_e = float(gps_data.get("epx_m") or noise.gps_position_sigma_m)
-    sigma_n = float(gps_data.get("epy_m") or noise.gps_position_sigma_m)
-    sigma_speed = float(gps_data.get("eps_m_s") or noise.gps_velocity_sigma_mps)
+    sigma_e = safe_float(gps_data.get("epx_m"))
+    if sigma_e is None or sigma_e <= 0:
+        sigma_e = noise.gps_position_sigma_m
+    sigma_n = safe_float(gps_data.get("epy_m"))
+    if sigma_n is None or sigma_n <= 0:
+        sigma_n = noise.gps_position_sigma_m
+    sigma_speed = safe_float(gps_data.get("eps_m_s"))
+    if sigma_speed is None or sigma_speed <= 0:
+        sigma_speed = noise.gps_velocity_sigma_mps
 
     return {
         "gps_position": np.diag([sigma_e**2, sigma_n**2]),
@@ -695,6 +712,7 @@ class ExtendedKalmanFilter:
                 ]
             )
         )
+        self._last_gps_timestamp: datetime | None = None
         self.origin: GeodeticOrigin | None = None
         self.initialized = False
 
@@ -891,9 +909,9 @@ class ExtendedKalmanFilter:
             P^-_k = F_k P^+_{k-1} F_k^T + Q_k
 
         In this project:
-        - the motion/dynamics model provides f_d(x, u)
+        - propagate_process_model provides the kinematic f_d(x, u)
         - the IMU longitudinal acceleration is used as part of u_k
-        - steering angle is the other main input exciting lateral and yaw motion
+        - steering is retained for interface compatibility and ignored
         - Q_k captures unmodeled dynamics and bias drift
         """
         if not self.initialized:
@@ -919,6 +937,7 @@ class ExtendedKalmanFilter:
                 dt=dt,
             ),
             self.state,
+            angle_index=2,
         )
 
         # Q_k encodes how much uncertainty we inject during prediction due to
@@ -1136,21 +1155,47 @@ class ExtendedKalmanFilter:
         """
         return self.get_estimate()
 
-    def update_from_gps_data(self, gps_data: Mapping[str, object]) -> list[EKFEstimate]:
-        """Apply whichever GPS measurements are available in a gpsd-style dict."""
-        estimates: list[EKFEstimate] = []
-        covariance_overrides = gps_measurement_noise_from_data(gps_data, self.noise)
+    def consume_gps_fix(self, gps_data: Mapping[str, object]) -> dict | None:
+        """Reserve one timestamp for either initialization or a correction pair."""
+        timestamp = gps_data.get("timestamp_datetime")
+        if timestamp is None:
+            value = gps_data.get("timestamp")
+            timestamp = parse_gpsd_time(value) if isinstance(value, str) else None
+        if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
+            return None
+        age = (datetime.now(timezone.utc) - timestamp).total_seconds()
+        if not 0 <= age <= GPS_MAXIMUM_AGE_SECONDS or (
+            self._last_gps_timestamp is not None and timestamp <= self._last_gps_timestamp
+        ):
+            return None
 
-        latitude = gps_data.get("latitude")
-        longitude = gps_data.get("longitude")
-        if gps_data.get("has_2d_fix") and latitude is not None and longitude is not None:
-            estimates.append(
-                self.update_gps_position(
-                    float(latitude),
-                    float(longitude),
-                    measurement_noise=covariance_overrides["gps_position"],
-                )
-            )
+        latitude = safe_float(gps_data.get("latitude"))
+        longitude = safe_float(gps_data.get("longitude"))
+        if (gps_data.get("has_2d_fix") is not True
+                or gps_data.get("mode", 2) not in (2, 3)
+                or latitude is None or abs(latitude) > 90
+                or longitude is None or abs(longitude) > 180):
+            return None
+
+        speed_m_s = safe_float(gps_data.get("speed_m_s"))
+        track_deg = safe_float(gps_data.get("track_deg"))
+        if (speed_m_s is None or speed_m_s < self.low_speed_velocity_update_threshold_mps
+                or track_deg is None or not 0 <= track_deg <= 360):
+            speed_m_s = track_deg = None
+        self._last_gps_timestamp = timestamp
+        return dict(gps_data, latitude=latitude, longitude=longitude,
+                    speed_m_s=speed_m_s, track_deg=track_deg)
+
+    def update_from_gps_data(self, gps_data: Mapping[str, object]) -> list[EKFEstimate]:
+        """Apply one fresh position and optional velocity from a gpsd snapshot."""
+        gps_data = self.consume_gps_fix(gps_data)
+        if gps_data is None:
+            return []
+        covariance_overrides = gps_measurement_noise_from_data(gps_data, self.noise)
+        estimates = [self.update_gps_position(
+            gps_data["latitude"], gps_data["longitude"],
+            measurement_noise=covariance_overrides["gps_position"],
+        )]
 
         speed_m_s = gps_data.get("speed_m_s")
         track_deg = gps_data.get("track_deg")
@@ -1167,32 +1212,12 @@ class ExtendedKalmanFilter:
 
 
 EKF_PSEUDOCODE = """
-Startup:
-    1. Wait for a good GPS fix.
-    2. Define a local ENU origin from the first trustworthy GPS sample.
-    3. Initialize the dynamic state:
-         x = [p_e, p_n, psi, phi, theta, v_x, v_y, r, b_ax, b_ay, b_gz]^T
-    4. Seed yaw, roll, pitch from IMU heading.
-
-Main loop (run at the IMU rate, ~100 Hz):
-    1. dt = t_now - t_prev
-    2. Read steering angle delta (logged or RC-receiver angle).
-    3. Read IMU linear accel x (body) and gyro z.
-    4. Predict with:
-         u = [a_x_meas, delta]^T
-    5. Update with IMU roll    (get_euler_angles()[0]).
-    6. Update with IMU pitch   (get_euler_angles()[1]).
-    7. Update with IMU yaw     (get_euler_angles()[2])  -- when magnetics are trustworthy.
-    8. Update with IMU yaw rate (get_raw_gyro()[2]).
-    9. Update with IMU lateral accel (get_linear_acceleration()[1]) -- above low-speed threshold.
-    10. Update with GPS position  -- when GPS fix is valid.
-    11. Update with GPS velocity  -- above low-speed threshold.
-
-Sensor priority notes:
-    - IMU orientation (roll, pitch, yaw) runs at 100 Hz; GPS at 1-10 Hz.
-    - GPS position sigma ~ 2.5 m; R_gps_pos is deliberately large to reflect this.
-    - GPS velocity sigma ~ 0.05 m/s; GPS velocity is much more reliable than GPS position.
-    - Lateral acceleration ties the tire dynamics directly into the velocity estimates.
+For each fresh IMU sample (nominal controller frequency 10 Hz):
+    Initialize from IMU yaw and local origin, waiting for a fresh fix in GPS mode.
+    Predict with elapsed monotonic dt and longitudinal acceleration.
+    Correct roll, pitch, yaw and gyro z. Lateral correction is disabled.
+    In GPS mode consume a new valid timestamp once, excluding the origin fix.
+    Correct position and then velocity if speed and track pass the gate.
 """
 
 
